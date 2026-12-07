@@ -1,4 +1,4 @@
-import { buildServer } from './app.js'
+import { buildServer, resolveServerLogConfig } from './app.js'
 import { PostgresStore } from '../../../packages/storage-postgres/src/index.js'
 
 const connectionString = process.env.DATABASE_URL
@@ -7,11 +7,12 @@ if (!connectionString || !token)
   throw new Error('DATABASE_URL and CONTEXTMESH_TOKEN are required')
 const store = new PostgresStore({ connectionString })
 await store.init()
+const logConfig = resolveServerLogConfig(process.env)
 const app = buildServer({
   store,
   token,
   namespace: process.env.CONTEXTMESH_NAMESPACE,
-  logger: true,
+  ...logConfig,
   archiveQuotaBytes:
     process.env.CONTEXTMESH_ARCHIVE_QUOTA_BYTES === undefined
       ? undefined

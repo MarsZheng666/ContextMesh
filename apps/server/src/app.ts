@@ -2,7 +2,11 @@ import { registerArchiveRoutes } from './archives.js'
 import { registerSharedRoutes } from './shared.js'
 import { sharedFeature } from '../../../packages/protocol/src/shared.js'
 import { archiveFeature } from '../../../packages/protocol/src/archives.js'
-import Fastify, { type FastifyRequest } from 'fastify'
+import Fastify, {
+  LogController,
+  type FastifyRequest,
+  type FastifyServerOptions,
+} from 'fastify'
 import { registerTransferRoutes } from './transfers.js'
 import { registerDeviceRoutes } from './devices.js'
 import { registerModelRelayRoutes } from './model-relay.js'
@@ -24,11 +28,39 @@ import {
 
 import { codexGuiArchive } from '../../../packages/protocol/src/codex-context.js'
 
+const serverLogLevels = new Set([
+  'fatal',
+  'error',
+  'warn',
+  'info',
+  'debug',
+  'trace',
+  'silent',
+])
+
+export function resolveServerLogConfig(env: NodeJS.ProcessEnv = process.env): {
+  logger: { level: string }
+  disableRequestLogging: boolean
+} {
+  const level = env.CONTEXTMESH_LOG_LEVEL?.trim().toLowerCase() || 'info'
+  if (!serverLogLevels.has(level))
+    throw new Error(`Unsupported CONTEXTMESH_LOG_LEVEL: ${level}`)
+  const rawRequestLogging =
+    env.CONTEXTMESH_REQUEST_LOGGING?.trim().toLowerCase()
+  const requestLogging =
+    rawRequestLogging === '1' || rawRequestLogging === 'true'
+  return {
+    logger: { level },
+    disableRequestLogging: !requestLogging,
+  }
+}
+
 export interface ServerOptions {
   store: PostgresStore
   token: string
   namespace?: string
-  logger?: boolean
+  logger?: FastifyServerOptions['logger']
+  disableRequestLogging?: boolean
   archiveQuotaBytes?: number
 }
 export function buildServer(options: ServerOptions) {
@@ -40,6 +72,9 @@ export function buildServer(options: ServerOptions) {
     .parse(options.archiveQuotaBytes ?? 20 * 1024 ** 3)
   const app = Fastify({
     logger: options.logger ?? false,
+    logController: new LogController({
+      disableRequestLogging: options.disableRequestLogging ?? true,
+    }),
     bodyLimit: 8 * 1024 * 1024,
     requestTimeout: 15000,
     ajv: {
