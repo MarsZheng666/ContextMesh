@@ -480,6 +480,15 @@ export class SharedPostgresStore extends ArchivePostgresStore {
             'ADAPTER_MISMATCH',
             'Use the native takeover flow for this source',
           )
+        const existing = await db.query(
+          'SELECT share_id FROM cm_shared_bindings WHERE namespace=$1 AND adapter=$2 AND source_id=$3 AND incarnation=$4',
+          [ns, input.receiver, input.thread, input.thread],
+        )
+        if (existing.rows.length && existing.rows[0].share_id !== id)
+          throw new MeshError(
+            'TRANSFER_BUSY',
+            'The destination conversation belongs to a different share',
+          )
         let sourceOwner
         if (row.source_adapter === 'deepseek') {
           const native = await this.session(db, ns, row.source_id)
@@ -593,10 +602,17 @@ export class SharedPostgresStore extends ArchivePostgresStore {
           `UPDATE cm_shared_sessions SET source_adapter=$6,source_id=$3::text,incarnation=$3::text::uuid,generation=generation+1,writer_hash=$4,publisher=$5,active_turn=NULL,activity='unknown',stop_requested=false,live_transfer=jsonb_set(live_transfer,'{phase}','"claimed"'::jsonb) WHERE namespace=$1 AND id=$2`,
           [ns, id, input.thread, hash(input.token), publisher, input.receiver],
         )
-        await db.query(
-          'INSERT INTO cm_shared_bindings VALUES($1,$5,$2::text,$2::text::uuid,$3,$4)',
+        const binding = await db.query(
+          `INSERT INTO cm_shared_bindings VALUES($1,$5,$2::text,$2::text::uuid,$3,$4)
+           ON CONFLICT (namespace,adapter,source_id,incarnation) DO UPDATE SET generation=EXCLUDED.generation
+           WHERE cm_shared_bindings.share_id=EXCLUDED.share_id`,
           [ns, input.thread, id, input.generation + 1, input.receiver],
         )
+        if (!binding.rowCount)
+          throw new MeshError(
+            'TRANSFER_BUSY',
+            'The destination was linked to a different share',
+          )
       }
       return this.info(await this.shared(db, ns, id))
     })

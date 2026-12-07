@@ -227,3 +227,179 @@ it('serializes concurrent follower processes so an older page cannot replace a n
   expect(result.cursor).toBe(4)
   expect(result.records).toHaveLength(4)
 })
+
+it('allows returning a live transfer to a thread previously bound to the same share', async () => {
+  const f = await fixture(),
+    client = new SharedClient(f.client)
+  const id = randomUUID(),
+    threadA = randomUUID(),
+    threadB = randomUUID(),
+    token0 = randomUUID(),
+    token1 = randomUUID(),
+    token2 = randomUUID()
+  await client.create({
+    id,
+    title: 'Round-trip share',
+    scope: 'full',
+    source: { adapter: 'antigravity', id: threadA, incarnation: threadA },
+    writerToken: token0,
+  })
+  await client.activity(
+    id,
+    { generation: 0, writerToken: token0 },
+    't0',
+    'idle',
+  )
+  const op1 = randomUUID()
+  await client.transfer(id, {
+    action: 'request',
+    generation: 0,
+    operationId: op1,
+    receiver: 'codex',
+    thread: threadB,
+    token: token1,
+  })
+  await client.transfer(id, {
+    action: 'stopped',
+    generation: 0,
+    operationId: op1,
+    receiver: 'codex',
+    thread: threadA,
+    token: token0,
+  })
+  const firstClaim = await client.transfer(id, {
+    action: 'claim',
+    generation: 0,
+    operationId: op1,
+    receiver: 'codex',
+    thread: threadB,
+    token: token1,
+    cut: 0,
+  })
+  expect(firstClaim).toMatchObject({
+    generation: 1,
+    source: { adapter: 'codex', id: threadB },
+  })
+
+  await client.activity(
+    id,
+    { generation: 1, writerToken: token1 },
+    't1',
+    'idle',
+  )
+  const op2 = randomUUID()
+  await client.transfer(id, {
+    action: 'request',
+    generation: 1,
+    operationId: op2,
+    receiver: 'antigravity',
+    thread: threadA,
+    token: token2,
+  })
+  await client.transfer(id, {
+    action: 'stopped',
+    generation: 1,
+    operationId: op2,
+    receiver: 'antigravity',
+    thread: threadB,
+    token: token1,
+  })
+  const secondClaim = await client.transfer(id, {
+    action: 'claim',
+    generation: 1,
+    operationId: op2,
+    receiver: 'antigravity',
+    thread: threadA,
+    token: token2,
+    cut: 0,
+  })
+  expect(secondClaim).toMatchObject({
+    generation: 2,
+    source: { adapter: 'antigravity', id: threadA },
+  })
+})
+
+it('rejects transferring a shared session into a thread bound to a different share', async () => {
+  const f = await fixture(),
+    client = new SharedClient(f.client)
+  const shareA = randomUUID(),
+    shareB = randomUUID(),
+    threadA = randomUUID(),
+    threadB = randomUUID(),
+    threadRace = randomUUID(),
+    tokenA = randomUUID(),
+    tokenB = randomUUID()
+  await client.create({
+    id: shareA,
+    title: 'Share A',
+    scope: 'full',
+    source: { adapter: 'antigravity', id: threadA, incarnation: threadA },
+    writerToken: tokenA,
+  })
+  await client.create({
+    id: shareB,
+    title: 'Share B',
+    scope: 'full',
+    source: { adapter: 'codex', id: threadB, incarnation: threadB },
+    writerToken: tokenB,
+  })
+  await expect(
+    client.transfer(shareA, {
+      action: 'request',
+      generation: 0,
+      operationId: randomUUID(),
+      receiver: 'codex',
+      thread: threadB,
+      token: randomUUID(),
+    }),
+  ).rejects.toMatchObject({
+    code: 'TRANSFER_BUSY',
+    message: 'The destination conversation belongs to a different share',
+  })
+
+  await client.activity(
+    shareA,
+    { generation: 0, writerToken: tokenA },
+    't0',
+    'idle',
+  )
+  const op = randomUUID(),
+    claimToken = randomUUID()
+  await client.transfer(shareA, {
+    action: 'request',
+    generation: 0,
+    operationId: op,
+    receiver: 'codex',
+    thread: threadRace,
+    token: claimToken,
+  })
+  await client.transfer(shareA, {
+    action: 'stopped',
+    generation: 0,
+    operationId: op,
+    receiver: 'codex',
+    thread: threadA,
+    token: tokenA,
+  })
+  await client.create({
+    id: randomUUID(),
+    title: 'Share C',
+    scope: 'full',
+    source: { adapter: 'codex', id: threadRace, incarnation: threadRace },
+    writerToken: randomUUID(),
+  })
+  await expect(
+    client.transfer(shareA, {
+      action: 'claim',
+      generation: 0,
+      operationId: op,
+      receiver: 'codex',
+      thread: threadRace,
+      token: claimToken,
+      cut: 0,
+    }),
+  ).rejects.toMatchObject({
+    code: 'TRANSFER_BUSY',
+    message: 'The destination was linked to a different share',
+  })
+})
